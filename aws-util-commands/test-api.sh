@@ -1,12 +1,25 @@
-npx aws-api-gateway-cli-test \
---username='admin@example.com' \
---password='Passw0rd!' \
---user-pool-id='us-east-1_ZPIAhMX1c' \
---app-client-id='6823aee93dp223790cf5d9btn9' \
---cognito-region='us-east-1' \
---identity-pool-id='us-east-1:1e65d5fe-0f46-4059-a24b-93307e781daf' \
---invoke-url='https://notes-api.dsplay.tv/prod' \
---api-gateway-region='us-east-1' \
---path-template='/notes' \
---method='POST' \
---body='{"content":"hello world","attachment":"hello.jpg"}'
+#!/usr/bin/env bash
+# Calls the deployed API with a Cognito user's credentials (aws-api-gateway-cli-test signs the request with SigV4).
+# Fill the variables below from the CDK stack outputs and the Serverless deploy output; do not commit real values.
+set -euo pipefail
+
+: "${NOTES_USERNAME:?e-mail of a confirmed user}"
+: "${NOTES_PASSWORD:?password of that user}"
+: "${USER_POOL_ID:?UserPoolId output}"
+: "${APP_CLIENT_ID:?UserPoolClientId output}"
+: "${IDENTITY_POOL_ID:?IdentityPoolId output}"
+: "${INVOKE_URL:?API URL including the stage, e.g. https://<id>.execute-api.us-east-1.amazonaws.com/dev}"
+REGION="${AWS_REGION:-us-east-1}"
+
+npx --yes aws-api-gateway-cli-test@1.3.2 \
+  --username="$NOTES_USERNAME" \
+  --password="$NOTES_PASSWORD" \
+  --user-pool-id="$USER_POOL_ID" \
+  --app-client-id="$APP_CLIENT_ID" \
+  --cognito-region="$REGION" \
+  --identity-pool-id="$IDENTITY_POOL_ID" \
+  --invoke-url="$INVOKE_URL" \
+  --api-gateway-region="$REGION" \
+  --path-template='/notes' \
+  --method='POST' \
+  --body='{"content":"hello world","attachment":"hello.jpg"}'

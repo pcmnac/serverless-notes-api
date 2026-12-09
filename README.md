@@ -1,145 +1,97 @@
-# Serverless Node.js Starter
+# serverless-notes-api
 
-A Serverless starter that adds ES6, TypeScript, serverless-offline, linting, environment variables, and unit test support. Part of the [Serverless Stack](http://serverless-stack.com) guide.
+A notes REST API on AWS, built from the [Serverless Stack](https://sst.dev) (SST) notes tutorial: Lambda functions behind API Gateway, notes in DynamoDB, users from Cognito, deployed with the Serverless Framework. The repo also holds the AWS CDK app that creates the table, the uploads bucket and the Cognito pools it needs.
 
-[Serverless Node.js Starter](https://github.com/AnomalyInnovations/serverless-nodejs-starter) uses the [serverless-bundle](https://github.com/AnomalyInnovations/serverless-bundle) plugin and the [serverless-offline](https://github.com/dherault/serverless-offline) plugin. It supports:
+This is the single-service version of the API. The extended, multi-service version is [`serverless-stack-demo-ext-api`](https://github.com/pcmnac/serverless-stack-demo-ext-api) with its [`-resources`](https://github.com/pcmnac/serverless-stack-demo-ext-resources) infrastructure repo; the React client is [`serverless-notes-client`](https://github.com/pcmnac/serverless-notes-client).
 
-- **Generating optimized Lambda packages with Webpack**
-- **Using ES6 or TypeScript in your handler functions**
-- **Run API Gateway locally**
-  - Use `serverless offline start`
-- **Support for unit tests**
-  - Run `npm test` to run your tests
-- **Sourcemaps for proper error messages**
-  - Error message show the correct line numbers
-  - Works in production with CloudWatch
-- **Lint your code with ESLint**
-- **Add environment variables for your stages**
-- **No need to manage Webpack or Babel configs**
+## What it does
 
----
+All routes require signed-in AWS credentials (API Gateway `aws_iam` authorization, credentials come from the Cognito identity pool). A user only ever sees their own notes: the partition key is the caller's Cognito identity id.
 
-### Demo
+| Route                | Function  | Does                                                                                             |
+| -------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| `POST /notes`        | `create`  | Creates a note (`content`, optional `attachment` = S3 file name).                                |
+| `GET /notes`         | `list`    | Lists the caller's notes.                                                                        |
+| `GET /notes/{id}`    | `get`     | Returns one note (404 if missing).                                                               |
+| `PUT /notes/{id}`    | `update`  | Changes `content` / `attachment` of an existing note (404 if missing).                           |
+| `DELETE /notes/{id}` | `delete`  | Deletes a note.                                                                                  |
+| `POST /billing`      | `billing` | Charges the caller through Stripe for `storage` units (tiered price, see `libs/billing-lib.js`). |
 
-A demo version of this service is hosted on AWS - [`https://z6pv80ao4l.execute-api.us-east-1.amazonaws.com/dev/hello`](https://z6pv80ao4l.execute-api.us-east-1.amazonaws.com/dev/hello)
+Request bodies are validated twice: by API Gateway with JSON schemas (`services/notes/schemas/`) and again in the handlers. Errors are `{ "error": "..." }`; unexpected failures are logged (JSON lines) and answered with a generic 500.
 
-And here is the ES6 source behind it
+## Requirements
 
-``` javascript
-export const hello = async (event, context) => {
-  return {
-    statusCode: 200,
-    body: JSON.stringify({
-      message: `Go Serverless v1.0! ${(await message({ time: 1, copy: 'Your function executed successfully!'}))}`,
-      input: event,
-    }),
-  };
-};
+- Node.js 22 or newer and npm 11.
+- To deploy only: an AWS account and credentials in your environment. `npm run check` needs none.
 
-const message = ({ time, ...rest }) => new Promise((resolve, reject) =>
-  setTimeout(() => {
-    resolve(`${rest.copy} (with a delay)`);
-  }, time * 1000)
-);
+## Install
+
+```bash
+npm ci
 ```
 
-### Upgrading from v1.x
+## Usage
 
-We have detailed instructions on how to upgrade your app to the v2.0 of the starter if you were using v1.x before. [Read about it here](https://github.com/AnomalyInnovations/serverless-nodejs-starter/releases/tag/v2.0).
+1. Deploy the infrastructure (table, bucket, Cognito), see [Infrastructure](#infrastructure).
+2. Store your Stripe secret key as an SSM SecureString (it is never in this repo):
+   `aws ssm put-parameter --name /dev/notes/stripeSecretKey --type SecureString --value <sk_test_...>`
+3. Configure and deploy the API:
 
-### Requirements
-
-- [Install the Serverless Framework](https://serverless.com/framework/docs/providers/aws/guide/installation/)
-- [Configure your AWS CLI](https://serverless.com/framework/docs/providers/aws/guide/credentials/)
-
-### Installation
-
-To create a new Serverless project.
-
-``` bash
-$ serverless install --url https://github.com/AnomalyInnovations/serverless-nodejs-starter --name my-project
+```bash
+cp services/notes/.env.example services/notes/.env   # set CORS_ORIGIN to your client's origin
+cd services/notes
+npx osls deploy --stage dev
 ```
 
-Enter the new directory
+`aws-util-commands/` has helpers to sign up and confirm a Cognito user and to call the API with SigV4 (`test-api.sh`); `services/notes/mocks/` has sample events.
 
-``` bash
-$ cd my-project
+### Serverless Framework: osls
+
+Serverless Framework v4 needs a login (and a licence for larger organizations), which does not fit an open demo and cannot run in CI without credentials. This repo uses [**osls**](https://github.com/oss-serverless/osls) (Open Serverless, MIT), the maintained community fork that continues the v3 line: same `serverless.yml`, no login. If you prefer the official v4, swap the dev dependency and adapt `frameworkVersion`.
+
+### Infrastructure
+
+`infrastructure/` is an AWS CDK v2 app (it replaces the SST v0 / CDK v1 version). Stacks `<stage>-notes-infra-dynamodb|s3|cognito`; the API imports their exports (`TableName`, `TableArn`, `CognitoAuthRole`).
+
+```bash
+npm run synth                                   # templates into cdk.out/, no AWS access
+ALLOWED_ORIGINS=https://notes.example npm run deploy:infra -- -c stage=prod
 ```
 
-Install the Node.js packages
+Settings (`STAGE`, `ALLOWED_ORIGINS`, region) are in `infrastructure/.env.example`. The `prod` stage turns on DynamoDB deletion protection and point-in-time recovery, Cognito deletion protection, S3 versioning and `RETAIN` for stateful resources. The stack outputs (`UserPoolId`, `UserPoolClientId`, `IdentityPoolId`, `AttachmentsBucketName`) are what the client needs.
 
-``` bash
-$ npm install
-```
+## Scripts
 
-### Usage
+| Script                                | What it does                                                                                    |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `npm test`                            | Vitest: handlers with mocked AWS SDK v3 clients (`aws-sdk-client-mock`), and the CDK templates. |
+| `npm run lint`                        | ESLint (flat config).                                                                           |
+| `npm run format`                      | Prettier, writing changes (`format:check` only checks).                                         |
+| `npm run synth`                       | `cdk synth`, offline.                                                                           |
+| `npm run package`                     | `osls package`: bundles with esbuild and builds the CloudFormation template, offline.           |
+| `npm run check`                       | All of the above (what CI runs).                                                                |
+| `npm run deploy:infra` / `deploy:api` | Real deploys: need AWS credentials; never run by CI.                                            |
 
-To run a function on your local
+## Project layout
 
-``` bash
-$ serverless invoke local --function hello
-```
+- `services/notes/`: the Serverless service. One file per function, `libs/` (response wrapper, DynamoDB document client, Stripe key from SSM, logger, errors), `schemas/` (request JSON schemas), `resources/` (one IAM role per function with only the actions it needs, API Gateway error responses with CORS, the policy that lets signed-in users invoke the API), `tests/`, `mocks/`.
+- `infrastructure/`: the CDK app (`bin/`, `lib/`, `test/`).
+- Runtime: Node.js 24 on arm64, AWS SDK v3, esbuild (ESM), 14 days of log retention (90 in prod), CORS limited to `CORS_ORIGIN`.
 
-To simulate API Gateway locally using [serverless-offline](https://github.com/dherault/serverless-offline)
+## Supply-chain protections
 
-``` bash
-$ serverless offline start
-```
+- **No dependency install scripts.** `ignore-scripts=true` in `.npmrc`; nothing here needs one.
+- **Exact versions, no ranges.** `save-exact=true`; every dependency entry is exact and `package-lock.json` is committed. CI installs with `npm ci`.
+- **3-day quarantine.** `min-release-age=3` in `.npmrc`: npm refuses versions published less than 3 days ago.
+- **Engines enforced.** `engine-strict=true` with `"engines": {"node": ">=22.0.0"}`; `packageManager` pins npm.
+- **GitHub Actions pinned by SHA** (`uses: owner/repo@<sha> # vX.Y.Z`), `contents: read` permissions, CodeQL and dependency review on pull requests. No deploy job and no AWS credentials in CI.
+- **Dependabot** (`.github/dependabot.yml`) bumps everything weekly with a 3-day cooldown.
+- `npm audit` runs in CI and fails on high or critical advisories (`audit-level=high`).
 
-Deploy your project
+## Security
 
-``` bash
-$ serverless deploy
-```
+See [SECURITY.md](./SECURITY.md).
 
-Deploy a single function
+## License
 
-``` bash
-$ serverless deploy function --function hello
-```
-
-#### Running Tests
-
-Run your tests using
-
-``` bash
-$ npm test
-```
-
-We use Jest to run our tests. You can read more about setting up your tests [here](https://facebook.github.io/jest/docs/en/getting-started.html#content).
-
-#### Environment Variables
-
-To add environment variables to your project
-
-1. Rename `env.example` to `.env`.
-2. Add environment variables for your local stage to `.env`.
-3. Uncomment `environment:` block in the `serverless.yml` and reference the environment variable as `${env:MY_ENV_VAR}`. Where `MY_ENV_VAR` is added to your `.env` file.
-4. Make sure to not commit your `.env`.
-
-#### TypeScript
-
-If [serverless-bundle](https://github.com/AnomalyInnovations/serverless-bundle) detects a `tsconfig.json` in your service root, it'll compile it using TypeScript. We have a separate starter for TypeScript here, [**Serverless TypeScript Starter**](https://github.com/AnomalyInnovations/serverless-typescript-starter).
-
-#### Linting
-
-We use [ESLint](https://eslint.org) to lint your code via [serverless-bundle](https://github.com/AnomalyInnovations/serverless-bundle).
-
-You can turn this off by adding the following to your `serverless.yml`.
-
-``` yaml
-custom:
-  bundle:
-    linting: false
-```
-
-To [override the default config](https://eslint.org/docs/user-guide/configuring), add a `.eslintrc.json` file. To ignore ESLint for specific files, add it to a `.eslintignore` file.
-
-### Support
-
-- Open a [new issue](https://github.com/AnomalyInnovations/serverless-nodejs-starter/issues/new) if you've found a bug or have some suggestions.
-- Or submit a pull request!
-
----
-
-This repo is maintained by [Anomaly Innovations](https://anoma.ly); makers of [Seed](https://seed.run) and [Serverless Stack](https://serverless-stack.com).
+MIT, see [LICENSE](./LICENSE). The code derives from the Serverless Stack tutorial and the `serverless-nodejs-starter` by Anomaly Innovations, whose copyright notice is kept; the modifications are by Paulo César Coutinho.
