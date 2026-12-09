@@ -1,126 +1,160 @@
-# NOTE: update this with your service name
 service: notes-api
 
-# Create an optimized package for our functions
+# osls (Open Serverless, a maintained fork of Serverless Framework v3 -> v4 line): runs without a login or licence.
+frameworkVersion: '4'
+
+# Loads .env (see ../../.env.example) for the ${env:...} values below.
+useDotenv: true
+
+plugins:
+  - serverless-esbuild # bundles each handler (and the AWS SDK v3 clients it imports) with esbuild
+
 package:
   individually: true
 
-plugins:
-  - serverless-bundle # Package our functions with Webpack
-  - serverless-offline
-  - serverless-dotenv-plugin # Load .env as environment variables
-
 custom:
-  # Our stage is based on what is passed in when running serverless
-  # commands. Or falls back to what we have set in the provider section.
+  # The stage comes from `--stage`, or falls back to the provider default.
   stage: ${opt:stage, self:provider.stage}
-  # Name of the SST app that's deploying our infrastructure
+  # Name of the CDK app (../../infrastructure) that deploys the table and the Cognito pools: the stack outputs we import.
   sstApp: ${self:custom.stage}-notes-infra
 
-  dynamoDbTable: !ImportValue '${self:custom.sstApp}-TableName'
+  # The only browser origin allowed to call the API (CORS). Set CORS_ORIGIN for your deployed client.
+  corsOrigin: ${env:CORS_ORIGIN, 'http://localhost:5173'}
+  cors:
+    origin: ${self:custom.corsOrigin}
+    headers:
+      - Content-Type
+      - Authorization
+      - X-Amz-Date
+      - X-Amz-Security-Token
+    allowCredentials: false
+
+  # CloudWatch log retention, in days.
+  logRetention:
+    prod: 90
+    default: 14
+
+  esbuild:
+    bundle: true
+    minify: false
+    sourcemap: true
+    target: node24
+    platform: node
+    format: esm
+    # Bundled ESM needs a real `require` for CommonJS dependencies (the Stripe SDK) and keeps the .mjs extension.
+    outputFileExtension: .mjs
+    banner:
+      js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+    concurrency: 2
 
 provider:
   name: aws
-  runtime: nodejs12.x
+  runtime: nodejs24.x
+  architecture: arm64
   stage: dev
-  region: us-east-1
+  region: ${opt:region, 'us-east-1'}
+  memorySize: 256
+  versionFunctions: false
+  timeout: 10
+  logRetentionInDays: ${self:custom.logRetention.${self:custom.stage}, self:custom.logRetention.default}
   apiGateway:
     shouldStartNameWithService: true
-  # To load environment variables externally
-  # rename env.example to .env and uncomment
-  # the following line. Also, make sure to not
-  # commit your .env.
-  #
+  tags:
+    app: notes-api
+    stage: ${self:custom.stage}
   environment:
-    stripeSecretKey: ${env:STRIPE_SECRET_KEY}
-    tableName: ${self:custom.dynamoDbTable}
-
-  iamRoleStatements:
-    - Effect: Allow
-      Action:
-        - dynamodb:Scan
-        - dynamodb:Query
-        - dynamodb:GetItem
-        - dynamodb:PutItem
-        - dynamodb:UpdateItem
-        - dynamodb:DeleteItem
-        - dynamodb:DescribeTable
-      Resource: 
-        - !ImportValue '${self:custom.sstApp}-TableArn'
+    NODE_OPTIONS: --enable-source-maps
+    TABLE_NAME: !ImportValue '${self:custom.sstApp}-TableName'
+    CORS_ORIGIN: ${self:custom.corsOrigin}
+    # SSM Parameter Store SecureString holding the Stripe secret key (create it yourself; never put the key in this repo).
+    STRIPE_SECRET_KEY_PARAM: /${self:custom.stage}/notes/stripeSecretKey
 
 functions:
   create:
+    description: Create a note for the caller
     handler: create.main
+    role: CreateLambdaRole
     events:
       - http:
           path: notes
           method: post
-          cors: true
+          cors: ${self:custom.cors}
+          # Every route needs signed-in (Cognito identity pool) AWS credentials.
           authorizer: aws_iam
+          request:
+            schemas:
+              application/json: ${file(schemas/create-note.json)}
 
   get:
-    # Defines an HTTP API endpoint that calls the main function in get.js
-    # - path: url path is /notes/{id}
-    # - method: GET request
+    description: Get one of the caller's notes
     handler: get.main
+    role: GetLambdaRole
     events:
       - http:
           path: notes/{id}
           method: get
-          cors: true
+          cors: ${self:custom.cors}
+          # Every route needs signed-in (Cognito identity pool) AWS credentials.
           authorizer: aws_iam
 
   list:
-    # Defines an HTTP API endpoint that calls the main function in list.js
-    # - path: url path is /notes
-    # - method: GET request
+    description: List the caller's notes
     handler: list.main
+    role: ListLambdaRole
     events:
       - http:
           path: notes
           method: get
-          cors: true
+          cors: ${self:custom.cors}
+          # Every route needs signed-in (Cognito identity pool) AWS credentials.
           authorizer: aws_iam
 
   update:
-    # Defines an HTTP API endpoint that calls the main function in update.js
-    # - path: url path is /notes/{id}
-    # - method: PUT request
+    description: Update one of the caller's notes
     handler: update.main
+    role: UpdateLambdaRole
     events:
       - http:
           path: notes/{id}
           method: put
-          cors: true
+          cors: ${self:custom.cors}
+          # Every route needs signed-in (Cognito identity pool) AWS credentials.
           authorizer: aws_iam
+          request:
+            schemas:
+              application/json: ${file(schemas/update-note.json)}
 
   delete:
-    # Defines an HTTP API endpoint that calls the main function in delete.js
-    # - path: url path is /notes/{id}
-    # - method: DELETE request
+    description: Delete one of the caller's notes
     handler: delete.main
+    role: DeleteLambdaRole
     events:
       - http:
           path: notes/{id}
           method: delete
-          cors: true
+          cors: ${self:custom.cors}
+          # Every route needs signed-in (Cognito identity pool) AWS credentials.
           authorizer: aws_iam
 
   billing:
-    # Defines an HTTP API endpoint that calls the main function in billing.js
-    # - path: url path is /billing
-    # - method: POST request
+    description: Charge the caller for storage with Stripe
     handler: billing.main
+    role: BillingLambdaRole
     events:
       - http:
           path: billing
           method: post
-          cors: true
+          cors: ${self:custom.cors}
+          # Every route needs signed-in (Cognito identity pool) AWS credentials.
           authorizer: aws_iam
+          request:
+            schemas:
+              application/json: ${file(schemas/billing.json)}
 
-# Create our resources with separate CloudFormation templates
 resources:
-  # API Gateway Errors
-  - ${file(../../resources/api-gateway-errors.yml)}
-  # Cognito Identity Pool Policy
+  # One least-privilege IAM role per function
+  - ${file(resources/iam-roles.cjs):roles}
+  # API Gateway errors (with CORS headers)
+  - ${file(resources/api-gateway-errors.yml)}
+  # Lets the Cognito identity pool's authenticated role invoke this API
   - ${file(resources/cognito-policy.yml)}

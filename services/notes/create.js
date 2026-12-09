@@ -1,26 +1,25 @@
-import * as uuid from "uuid";
-import handler from "./libs/handler-lib";
-import dynamoDb from "./libs/dynamodb-lib";
-export const main = handler(async (event, context) => {
-  const data = JSON.parse(event.body);
-  const params = {
-    TableName: process.env.tableName,
-    // 'Item' contains the attributes of the item to be created
-    // - 'userId': user identities are federated through the
-    // Cognito Identity Pool, we will use the identity id
-    // as the user id of the authenticated user
-    // - 'noteId': a unique uuid
-    // - 'content': parsed from request body
-    // - 'attachment': parsed from request body
-    // - 'createdAt': current Unix timestamp
-    Item: {
-      userId: event.requestContext.identity.cognitoIdentityId,
-      noteId: uuid.v1(),
-      content: data.content,
-      attachment: data.attachment,
-      createdAt: Date.now()
-    }
+import { randomUUID } from 'node:crypto';
+import handler, { getUserId, parseBody } from './libs/handler-lib.js';
+import dynamoDb from './libs/dynamodb-lib.js';
+import { badRequest } from './libs/errors.js';
+
+export const main = handler(async (event) => {
+  const data = parseBody(event);
+  if (typeof data.content !== 'string' || data.content.length === 0) {
+    throw badRequest('"content" must be a non-empty string.');
+  }
+  if (data.attachment != null && typeof data.attachment !== 'string') {
+    throw badRequest('"attachment" must be a string.');
+  }
+
+  const item = {
+    // Users are identified by their Cognito Identity Pool id.
+    userId: getUserId(event),
+    noteId: randomUUID(),
+    content: data.content,
+    attachment: data.attachment,
+    createdAt: Date.now(),
   };
-  await dynamoDb.put(params);
-  return params.Item;
+  await dynamoDb.put({ TableName: process.env.TABLE_NAME, Item: item });
+  return item;
 });

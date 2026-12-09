@@ -1,29 +1,42 @@
-import { CfnOutput } from "@aws-cdk/core";
-import * as iam from "@aws-cdk/aws-iam";
-import * as cognito from "@aws-cdk/aws-cognito";
-import * as sst from "@serverless-stack/resources";
-import CognitoAuthRole from "./CognitoAuthRole";
+import * as cdk from 'aws-cdk-lib';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as cognito from 'aws-cdk-lib/aws-cognito';
+import { CognitoAuthRole } from './CognitoAuthRole.js';
+import { exportName } from './config.js';
 
-export default class CognitoStack extends sst.Stack {
+/** User pool (email sign-up), identity pool (IAM credentials) and the role signed-in users get. */
+export class CognitoStack extends cdk.Stack {
   constructor(scope, id, props) {
-    super(scope, id, props);
+    const { config, bucketArn, ...stackProps } = props;
+    super(scope, id, stackProps);
 
-    const { bucketArn } = props;
-    const app = this.node.root;
-
-    const userPool = new cognito.UserPool(this, "UserPool", {
-      selfSignUpEnabled: true, // Allow users to sign up
-      autoVerify: { email: true }, // Verify email addresses by sending a verification code
-      signInAliases: { email: true }, // Set email as an alias
+    const userPool = new cognito.UserPool(this, 'UserPool', {
+      selfSignUpEnabled: true,
+      autoVerify: { email: true },
+      signInAliases: { email: true },
+      passwordPolicy: {
+        minLength: 12,
+        requireLowercase: true,
+        requireUppercase: true,
+        requireDigits: true,
+        requireSymbols: false,
+      },
+      accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      deletionProtection: config.isProd,
+      removalPolicy: config.isProd
+        ? cdk.RemovalPolicy.RETAIN
+        : cdk.RemovalPolicy.DESTROY,
     });
 
-    const userPoolClient = new cognito.UserPoolClient(this, "UserPoolClient", {
+    // Browser app: no client secret.
+    const userPoolClient = new cognito.UserPoolClient(this, 'UserPoolClient', {
       userPool,
-      generateSecret: false, // Don't need to generate secret for web app running on browsers
+      generateSecret: false,
+      preventUserExistenceErrors: true,
     });
 
-    const identityPool = new cognito.CfnIdentityPool(this, "IdentityPool", {
-      allowUnauthenticatedIdentities: false, // Don't allow unathenticated users
+    const identityPool = new cognito.CfnIdentityPool(this, 'IdentityPool', {
+      allowUnauthenticatedIdentities: false,
       cognitoIdentityProviders: [
         {
           clientId: userPoolClient.userPoolClientId,
@@ -32,37 +45,29 @@ export default class CognitoStack extends sst.Stack {
       ],
     });
 
-    const authenticatedRole = new CognitoAuthRole(this, "CognitoAuthRole", {
+    const authenticatedRole = new CognitoAuthRole(this, 'CognitoAuthRole', {
       identityPool,
     });
 
+    // Each user may only read, write and delete files under their own `private/<identity id>/` prefix.
     authenticatedRole.role.addToPolicy(
-      // IAM policy granting users permission to a specific folder in the S3 bucket
       new iam.PolicyStatement({
-        actions: ["s3:*"],
         effect: iam.Effect.ALLOW,
+        actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
         resources: [
-          bucketArn + "/private/${cognito-identity.amazonaws.com:sub}/*",
+          `${bucketArn}/private/\${cognito-identity.amazonaws.com:sub}/*`,
         ],
-      })
+      }),
     );
 
-    // Export values
-    new CfnOutput(this, "UserPoolId", {
-      value: userPool.userPoolId,
-    });
-
-    new CfnOutput(this, "UserPoolClientId", {
+    new cdk.CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
+    new cdk.CfnOutput(this, 'UserPoolClientId', {
       value: userPoolClient.userPoolClientId,
     });
-
-    new CfnOutput(this, "IdentityPoolId", {
-      value: identityPool.ref,
-    });
-
-    new CfnOutput(this, "AuthenticatedRoleName", {
+    new cdk.CfnOutput(this, 'IdentityPoolId', { value: identityPool.ref });
+    new cdk.CfnOutput(this, 'AuthenticatedRoleName', {
       value: authenticatedRole.role.roleName,
-      exportName: app.logicalPrefixedName("CognitoAuthRole"),
+      exportName: exportName(config.stage, 'CognitoAuthRole'),
     });
   }
 }
